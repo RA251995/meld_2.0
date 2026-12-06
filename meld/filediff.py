@@ -178,6 +178,7 @@ class FileDiff(Gtk.Box, MeldDoc):
     dummy_toolbar_actiongutter2 = Gtk.Template.Child()
     dummy_toolbar_actiongutter3 = Gtk.Template.Child()
     dummy_toolbar_linkmap0 = Gtk.Template.Child()
+    swap_button = Gtk.Template.Child()
     dummy_toolbar_linkmap1 = Gtk.Template.Child()
     file_open_button0 = Gtk.Template.Child()
     file_open_button1 = Gtk.Template.Child()
@@ -459,6 +460,9 @@ class FileDiff(Gtk.Box, MeldDoc):
             t.connect("focus-out-event", self.on_current_diff_changed)
             t.connect(
                 "drag_data_received", self.on_textview_drag_data_received)
+
+        # The swap button sits under the pane resize handle
+        self.grid.add_handle_button(self.swap_button)
 
         # Files can also be dropped anywhere on a pane's header bar
         for toolbar in self.file_toolbar:
@@ -2650,6 +2654,9 @@ class FileDiff(Gtk.Box, MeldDoc):
             widget.hide()
 
         self.set_action_enabled('format-as-patch', n > 1)
+        # Swapping is only supported for two panes
+        self.swap_button.set_visible(n == 2)
+        self.grid.queue_draw()
 
         def chunk_iter(i):
             def chunks(bounds):

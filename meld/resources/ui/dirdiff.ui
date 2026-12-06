@@ -165,6 +165,25 @@
           <object class="GtkActionBar" id="dummy_toolbar_linkmap0">
             <property name="visible">True</property>
             <property name="can_focus">False</property>
+            <child type="center">
+              <object class="GtkButton" id="swap_button">
+                <property name="visible">True</property>
+                <property name="can_focus">False</property>
+                <property name="action-name">view.swap-2-panes</property>
+                <property name="tooltip-text" translatable="yes">Swap left and right panes</property>
+                <property name="focus_on_click">False</property>
+                <property name="relief">none</property>
+                <style>
+                  <class name="image-button"/>
+                </style>
+                <child>
+                  <object class="GtkImage">
+                    <property name="visible">True</property>
+                    <property name="icon-name">object-flip-horizontal-symbolic</property>
+                  </object>
+                </child>
+              </object>
+            </child>
             <style>
               <class name="meld-actionbar"/>
             </style>

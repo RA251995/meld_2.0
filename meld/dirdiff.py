@@ -487,6 +487,7 @@ class DirDiff(Gtk.Box, tree.TreeviewCommon, MeldDoc):
     vbox1 = Gtk.Template.Child()
     vbox2 = Gtk.Template.Child()
     dummy_toolbar_linkmap0 = Gtk.Template.Child()
+    swap_button = Gtk.Template.Child()
     dummy_toolbar_linkmap1 = Gtk.Template.Child()
     toolbar_sourcemap_revealer = Gtk.Template.Child()
 
@@ -1718,7 +1719,9 @@ class DirDiff(Gtk.Box, tree.TreeviewCommon, MeldDoc):
         self.copy_selected(1)
 
     def action_swap(self, *args):
-        self.folders.reverse()
+        # Only reverse the folders in use; the list can hold an unused
+        # entry for a third pane.
+        self.folders = list(reversed(self.folders[:self.num_panes]))
         self.refresh()
 
     def action_delete(self, *args):
@@ -1986,6 +1989,9 @@ class DirDiff(Gtk.Box, tree.TreeviewCommon, MeldDoc):
                 self.chunkmap[num_panes:] + self.linkmap[num_panes - 1:] +
                 self.dummy_toolbar_linkmap[num_panes - 1:]):
             widget.hide()
+
+        # Swapping is only supported for two panes
+        self.swap_button.set_visible(num_panes == 2)
 
         self.num_panes = num_panes
 

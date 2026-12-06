@@ -29,6 +29,51 @@ class DiffGrid(Gtk.Grid):
         self._drag_handle = None
         self._handle1 = HandleWindow()
         self._handle2 = HandleWindow()
+        # Buttons lying under a resize handle, which we pass clicks to
+        self._handle_buttons = []
+        self._pressed_button = None
+        self._hovered_button = None
+
+    def add_handle_button(self, button: Gtk.Button) -> None:
+        """Let button be clicked even though it's under a resize handle
+
+        The pane resize handles cover the top of the space between panes,
+        and take all pointer events there. Clicks and hovering over a
+        button added here are passed on to the button instead.
+        """
+        self._handle_buttons.append(button)
+
+    def _get_handle_button(self, event):
+        """Get the handle button under the pointer, if any"""
+        if not hasattr(event.window, "handle"):
+            return None
+        win_x, win_y = event.window.get_position()
+        alloc = self.get_allocation()
+        x = win_x + event.x - alloc.x
+        y = win_y + event.y - alloc.y
+        for button in self._handle_buttons:
+            if not (button.is_drawable() and button.is_sensitive()):
+                continue
+            coords = button.translate_coordinates(self, 0, 0)
+            if coords is None:
+                continue
+            bx, by = coords
+            if (bx <= x < bx + button.get_allocated_width() and
+                    by <= y < by + button.get_allocated_height()):
+                return button
+        return None
+
+    def _set_hovered_button(self, event, button):
+        if button is self._hovered_button:
+            return
+        if self._hovered_button:
+            self._hovered_button.unset_state_flags(Gtk.StateFlags.PRELIGHT)
+        if button:
+            button.set_state_flags(Gtk.StateFlags.PRELIGHT, False)
+        self._hovered_button = button
+        # Show a normal pointer over the button, not the resize one
+        if hasattr(event.window, "handle"):
+            event.window.handle.set_resize_cursor(button is None)
 
     def do_realize(self):
         Gtk.Grid.do_realize(self)
@@ -67,9 +112,15 @@ class DiffGrid(Gtk.Grid):
 
         if hasattr(event.window, "handle"):
             event.window.handle.set_prelight(False)
+            self._set_hovered_button(event, None)
 
     def do_button_press_event(self, event):
         if event.button & Gdk.BUTTON_PRIMARY:
+            button = self._get_handle_button(event)
+            if button:
+                self._pressed_button = button
+                button.set_state_flags(Gtk.StateFlags.ACTIVE, False)
+                return True
             self._drag_pos = event.x
             self._in_drag = True
             return True
@@ -77,11 +128,22 @@ class DiffGrid(Gtk.Grid):
 
     def do_button_release_event(self, event):
         if event.button & Gdk.BUTTON_PRIMARY:
+            button = self._pressed_button
+            if button:
+                self._pressed_button = None
+                button.unset_state_flags(Gtk.StateFlags.ACTIVE)
+                if self._get_handle_button(event) is button:
+                    button.clicked()
+                return True
             self._in_drag = False
             return True
         return False
 
     def do_motion_notify_event(self, event):
+        if not self._in_drag:
+            self._set_hovered_button(event, self._get_handle_button(event))
+        if self._pressed_button:
+            return True
         if event.state & Gdk.ModifierType.BUTTON1_MASK:
             if hasattr(event.window, "handle"):
                 x, y = event.window.get_position()
@@ -235,8 +297,10 @@ class DiffGrid(Gtk.Grid):
 
     def do_draw(self, context):
         Gtk.Grid.do_draw(self, context)
-        self._handle1.draw(context)
-        self._handle2.draw(context)
+        for handle in (self._handle1, self._handle2):
+            # Don't draw the handle's line through a button
+            if not any(handle.overlaps(self, b) for b in self._handle_buttons):
+                handle.draw(context)
 
 
 class HandleWindow():
@@ -307,6 +371,28 @@ class HandleWindow():
         self._area_y = y
         self._area_width = width
         self._area_height = height
+
+    def overlaps(self, grid, widget):
+        """Whether widget, a descendant of grid, lies under this handle"""
+        if not widget.is_drawable() or not self._window.is_visible():
+            return False
+        coords = widget.translate_coordinates(grid, 0, 0)
+        if coords is None:
+            return False
+        alloc = grid.get_allocation()
+        x = coords[0] + alloc.x
+        y = coords[1] + alloc.y
+        return (
+            x < self._area_x + self._area_width and
+            self._area_x < x + widget.get_allocated_width() and
+            y < self._area_y + self._area_height and
+            self._area_y < y + widget.get_allocated_height()
+        )
+
+    def set_resize_cursor(self, resize):
+        name = "col-resize" if resize else "default"
+        self._window.set_cursor(
+            Gdk.Cursor.new_from_name(self._widget.get_display(), name))
 
     def set_prelight(self, flag):
         self._prelit = flag
