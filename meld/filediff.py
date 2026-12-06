@@ -134,6 +134,7 @@ class FileDiff(Gtk.Box, MeldDoc):
         ('show-overview-map', 'show-overview-map'),
         ('overview-map-style', 'overview-map-style'),
         ('fold-unchanged', 'fold-unchanged'),
+        ('fold-context-lines', 'fold-context-lines'),
     )
 
     ignore_blank_lines = GObject.Property(
@@ -149,6 +150,14 @@ class FileDiff(Gtk.Box, MeldDoc):
         nick="Fold unchanged lines",
         blurb="Whether to hide unchanged lines away from changes",
         default=False,
+    )
+    fold_context_lines = GObject.Property(
+        type=int,
+        nick="Context lines when folding",
+        blurb="Unchanged lines left visible on each side of a change",
+        minimum=0,
+        maximum=20,
+        default=3,
     )
 
     actiongutter0 = Gtk.Template.Child()
@@ -469,6 +478,8 @@ class FileDiff(Gtk.Box, MeldDoc):
         self._expanded_fold_marks = []
         self._refold_source_id = 0
         self.connect('notify::fold-unchanged', self.on_fold_unchanged_changed)
+        self.connect(
+            'notify::fold-context-lines', lambda *args: self.queue_refold())
 
         # The header bar toggle is pressed while every unchanged stretch
         # is folded. Opening a fold releases it, and pressing it again
@@ -2868,7 +2879,9 @@ class FileDiff(Gtk.Box, MeldDoc):
             ]
         line_counts = [
             b.get_line_count() for b in self.textbuffer[:self.num_panes]]
-        folds = calculate_folds(changes, reference, line_counts)
+        folds = calculate_folds(
+            changes, reference, line_counts,
+            context=self.props.fold_context_lines)
 
         # Leave out folds that the user has opened
         expanded_lines = [

@@ -134,6 +134,12 @@
           <summary>Fold unchanged lines</summary>
           <description>If true, file comparisons hide unchanged lines away from changes, leaving a few lines of context around each change.</description>
       </key>
+      <key name="fold-context-lines" type="i">
+          <range min="0" max="20"/>
+          <default>3</default>
+          <summary>Context lines kept when folding unchanged lines</summary>
+          <description>The number of unchanged lines left visible on each side of a change when unchanged lines are folded.</description>
+      </key>
 
       <key name="overview-map-style" enum="org.gnome.meld.overviewmapstyle">
           <default>"chunkmap"</default>

@@ -282,6 +282,7 @@ class PreferencesDialog(Gtk.Dialog):
     file_filters_vbox = Gtk.Template.Child()
     fontpicker = Gtk.Template.Child()
     spinbutton_commit_margin = Gtk.Template.Child()
+    spinbutton_fold_context = Gtk.Template.Child()
     spinbutton_tabsize = Gtk.Template.Child()
     syntaxschemestore = Gtk.Template.Child()
     system_editor_checkbutton = Gtk.Template.Child()
@@ -294,6 +295,7 @@ class PreferencesDialog(Gtk.Dialog):
             ('use-system-font', self.checkbutton_default_font, 'active'),
             ('custom-font', self.fontpicker, 'font'),
             ('indent-width', self.spinbutton_tabsize, 'value'),
+            ('fold-context-lines', self.spinbutton_fold_context, 'value'),
             ('insert-spaces-instead-of-tabs', self.checkbutton_spaces_instead_of_tabs, 'active'),  # noqa: E501
             ('highlight-current-line', self.checkbutton_highlight_current_line, 'active'),  # noqa: E501
             ('show-line-numbers', self.checkbutton_show_line_numbers, 'active'),  # noqa: E501
