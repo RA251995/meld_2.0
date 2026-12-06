@@ -6,8 +6,10 @@ from pathlib import Path
 __package__ = "meld"
 __version__ = "3.24.1"
 
-APPLICATION_NAME = 'Meld'
-APPLICATION_ID = 'org.gnome.Meld'
+# This build has its own name and ID, so that it doesn't share a running
+# instance, icon or launcher with an installed Meld.
+APPLICATION_NAME = 'Meld 2.0'
+APPLICATION_ID = 'local.meld2.Meld'
 SETTINGS_SCHEMA_ID = 'org.gnome.meld'
 RESOURCE_BASE = '/org/gnome/meld'
 
