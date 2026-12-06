@@ -136,6 +136,14 @@
         <attribute name="action">view.folder-status-new</attribute>
       </item>
       <item>
+        <attribute name="label" translatable="yes">Missing on Left</attribute>
+        <attribute name="action">view.folder-status-missing-left</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Missing on Right</attribute>
+        <attribute name="action">view.folder-status-missing-right</attribute>
+      </item>
+      <item>
         <attribute name="label" translatable="yes">Modified</attribute>
         <attribute name="action">view.folder-status-modified</attribute>
       </item>

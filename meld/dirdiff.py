@@ -393,6 +393,8 @@ class DirDiff(Gtk.Box, tree.TreeviewCommon, MeldDoc):
         ('folder-shallow-comparison', 'shallow-comparison'),
         ('folder-time-resolution', 'time-resolution'),
         ('folder-status-filters', 'status-filters'),
+        ('folder-show-missing-left', 'show-missing-left'),
+        ('folder-show-missing-right', 'show-missing-right'),
         ('folder-filter-text', 'apply-text-filters'),
         ('ignore-blank-lines', 'ignore-blank-lines'),
     )
@@ -432,6 +434,18 @@ class DirDiff(Gtk.Box, tree.TreeviewCommon, MeldDoc):
         type=GObject.TYPE_STRV,
         nick="File status filters",
         blurb="Files with these statuses will be shown by the comparison.",
+    )
+    show_missing_left = GObject.Property(
+        type=bool,
+        nick="Show files missing on the left",
+        blurb="Whether to show entries that don't exist in the leftmost pane",
+        default=True,
+    )
+    show_missing_right = GObject.Property(
+        type=bool,
+        nick="Show files missing on the right",
+        blurb="Whether to show entries that don't exist in the rightmost pane",
+        default=True,
     )
     time_resolution = GObject.Property(
         type=int,
@@ -553,6 +567,10 @@ class DirDiff(Gtk.Box, tree.TreeviewCommon, MeldDoc):
                 GLib.Variant.new_boolean(False)),
             ("folder-status-modified", self.action_filter_state_change,
                 GLib.Variant.new_boolean(False)),
+            ("folder-status-missing-left", self.action_filter_missing_change,
+                GLib.Variant.new_boolean(self.props.show_missing_left)),
+            ("folder-status-missing-right", self.action_filter_missing_change,
+                GLib.Variant.new_boolean(self.props.show_missing_right)),
             ("folder-ignore-case", self.action_ignore_case_change,
                 GLib.Variant.new_boolean(False)),
             ("folder-normalize-encoding", self.action_ignore_case_change,
@@ -714,6 +732,7 @@ class DirDiff(Gtk.Box, tree.TreeviewCommon, MeldDoc):
                 self.set_action_state(
                     action_name, GLib.Variant.new_boolean(True))
         self.state_filters = state_filters
+        self._update_missing_actions_enabled()
 
         self._scan_in_progress = 0
 
@@ -1705,7 +1724,28 @@ class DirDiff(Gtk.Box, tree.TreeviewCommon, MeldDoc):
         self.state_filters = active_filters
         # TODO: Updating the property won't have any effect on its own
         self.props.status_filters = state_strs
+        self._update_missing_actions_enabled()
         self.refresh()
+
+    missing_actions = {
+        "folder-status-missing-left": "show-missing-left",
+        "folder-status-missing-right": "show-missing-right",
+    }
+
+    def action_filter_missing_change(self, action, value):
+        action.set_state(value)
+        prop_name = self.missing_actions[action.get_name()]
+        if self.get_property(prop_name) == value.get_boolean():
+            return
+        self.set_property(prop_name, value.get_boolean())
+        self.refresh()
+
+    def _update_missing_actions_enabled(self):
+        # The missing-file filters only refine "New"; when New files are
+        # hidden, every missing entry is hidden and these do nothing.
+        enabled = tree.STATE_NEW in self.state_filters
+        for name in self.missing_actions:
+            self.view_action_group.lookup_action(name).set_enabled(enabled)
 
     def _update_name_filter(self, action, state):
         self._action_name_filter_map[action].active = state.get_boolean()
@@ -1762,6 +1802,10 @@ class DirDiff(Gtk.Box, tree.TreeviewCommon, MeldDoc):
             # later if they have no children.
             all_folders = all(os.path.isdir(f) for f in curfiles)
             states_match_filters = bool(states & set(self.state_filters))
+            if not self.props.show_missing_left and not is_present[0]:
+                continue
+            if not self.props.show_missing_right and not is_present[-1]:
+                continue
             if states_match_filters or all_folders:
                 ret.append(files)
         return ret

@@ -187,6 +187,16 @@
           <summary>File status filters</summary>
           <description>List of statuses used to filter visible files in folder comparison.</description>
       </key>
+      <key name="folder-show-missing-left" type="b">
+          <default>true</default>
+          <summary>Show files missing on the left</summary>
+          <description>If false, folder comparisons hide entries that do not exist in the leftmost folder.</description>
+      </key>
+      <key name="folder-show-missing-right" type="b">
+          <default>true</default>
+          <summary>Show files missing on the right</summary>
+          <description>If false, folder comparisons hide entries that do not exist in the rightmost folder.</description>
+      </key>
 
       <!-- Version control properties -->
       <key name="vc-console-visible" type="b">
