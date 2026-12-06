@@ -1,4 +1,38 @@
 
+About this fork ("Meld 2.0")
+============================
+
+**This is an unofficial fork of [Meld](https://meld.app/).** It is not
+affiliated with or endorsed by the Meld project or GNOME, and "2.0" is this
+fork's own label, not a Meld release number. For official Meld, see
+https://gitlab.gnome.org/GNOME/meld.
+
+The fork is based on Meld's stable `meld-3-24` branch (GTK 3) and adds:
+
+* **Folder comparisons:** "Missing on Left" and "Missing on Right" options in
+  the file filter menu, to hide files that exist on only one side.
+* **Push only the selected lines:** with lines selected, pushing a change
+  (Alt+Left/Right, or the arrow in the gutter) copies only those lines, as
+  Beyond Compare's "Copy to Right" does. Without a selection, pushing works
+  as before.
+* **Fold unchanged lines:** a header bar toggle that hides identical
+  stretches of the files, keeping a few lines of context around each change.
+  Click a "N identical lines" marker to show those lines. The number of
+  context lines is set in Preferences → Editor.
+* **Drop to replace a side:** drop a file (file comparisons) or folder
+  (folder comparisons) on a pane's header bar to replace that side. The
+  comparison being replaced is kept in the recent comparisons.
+* **Swap panes button** between the two panes' header bars.
+* Its own name, application ID (`local.meld2.Meld`) and logo, so it can be
+  used alongside an installed Meld without the two mixing.
+
+To run it from the source tree, see "Running" below; in short,
+`bin/meld file1 file2` or `bin/meld folder1 folder2`.
+
+Like Meld, this fork is licensed under the GPL v2 or later; see `COPYING`.
+The original Meld README follows.
+
+
 About Meld
 ==========
 
