@@ -46,6 +46,16 @@ def get_background_rgba(renderer):
 _background_rgba = None
 
 
+def trim_rectangle(
+        rect: Gdk.Rectangle, top: int = 0, bottom: int = 0) -> Gdk.Rectangle:
+    """Copy rect, moving its top edge down and its bottom edge up"""
+    trimmed = Gdk.Rectangle()
+    trimmed.x, trimmed.width = rect.x, rect.width
+    trimmed.y = rect.y + top
+    trimmed.height = max(0, rect.height - top - bottom)
+    return trimmed
+
+
 class MeldGutterRenderer:
 
     def set_renderer_defaults(self):
@@ -201,6 +211,20 @@ class GutterRendererChunkLines(
         self.set_size(width)
 
     def do_draw(self, context, background_area, cell_area, start, end, state):
+        # Lines next to folded unchanged lines have space above or below
+        # them for the fold marker; keep the line number beside the text.
+        tag_table = start.get_buffer().get_tag_table()
+        above = tag_table.lookup('fold-space-above')
+        below = tag_table.lookup('fold-space-below')
+        if above and start.has_tag(above):
+            offset = above.props.pixels_above_lines
+            background_area = trim_rectangle(background_area, top=offset)
+            cell_area = trim_rectangle(cell_area, top=offset)
+        if below and start.has_tag(below):
+            offset = below.props.pixels_below_lines
+            background_area = trim_rectangle(background_area, bottom=offset)
+            cell_area = trim_rectangle(cell_area, bottom=offset)
+
         GtkSource.GutterRendererText.do_draw(
             self, context, background_area, cell_area, start, end, state)
         self.draw_chunks(

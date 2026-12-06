@@ -14,6 +14,7 @@ folders = {
     'externalhelpers.py',
     'filediff.py',
     'filters.py',
+    'foldunchanged.py',
     'gutterrendererchunk.py',
     'imagediff.py',
     'iohelpers.py',

@@ -35,6 +35,7 @@ from meld.const import (
     FileLoadError,
 )
 from meld.externalhelpers import open_files_external
+from meld.foldunchanged import calculate_folds
 from meld.gutterrendererchunk import GutterRendererChunkLines
 from meld.iohelpers import find_shared_parent_path, prompt_save_filename
 from meld.matchers.diffutil import Differ, merged_chunk_order
@@ -54,6 +55,7 @@ from meld.recent import RecentType
 from meld.selectionpush import get_selected_lines, selection_chunk_edit
 from meld.settings import bind_settings, get_meld_settings
 from meld.sourceview import (
+    FoldMarker,
     LanguageManager,
     TextviewLineAnimationType,
     get_custom_encoding_candidates,
@@ -131,6 +133,7 @@ class FileDiff(Gtk.Box, MeldDoc):
         ('ignore-blank-lines', 'ignore-blank-lines'),
         ('show-overview-map', 'show-overview-map'),
         ('overview-map-style', 'overview-map-style'),
+        ('fold-unchanged', 'fold-unchanged'),
     )
 
     ignore_blank_lines = GObject.Property(
@@ -141,6 +144,12 @@ class FileDiff(Gtk.Box, MeldDoc):
     )
     show_overview_map = GObject.Property(type=bool, default=True)
     overview_map_style = GObject.Property(type=str, default='chunkmap')
+    fold_unchanged = GObject.Property(
+        type=bool,
+        nick="Fold unchanged lines",
+        blurb="Whether to hide unchanged lines away from changes",
+        default=False,
+    )
 
     actiongutter0 = Gtk.Template.Child()
     actiongutter1 = Gtk.Template.Child()
@@ -455,6 +464,20 @@ class FileDiff(Gtk.Box, MeldDoc):
                 'chunk_action_activated', self.on_chunk_action_activated)
 
         self.linediffer.connect("diffs-changed", self.on_diffs_changed)
+
+        self._folds = []
+        self._expanded_fold_marks = []
+        self._refold_source_id = 0
+        self.connect('notify::fold-unchanged', self.on_fold_unchanged_changed)
+
+        # The header bar toggle is pressed while every unchanged stretch
+        # is folded. Opening a fold releases it, and pressing it again
+        # folds everything; releasing it turns folding off.
+        fold_action = Gio.SimpleAction.new_stateful(
+            'fold-unchanged', None, GLib.Variant.new_boolean(False))
+        fold_action.connect('change-state', self.action_fold_unchanged)
+        self.view_action_group.add_action(fold_action)
+        self._update_fold_action_state()
         self.undosequence.connect("checkpointed", self.on_undo_checkpointed)
         self.undosequence.connect("can-undo", self.on_can_undo)
         self.undosequence.connect("can-redo", self.on_can_redo)
@@ -658,6 +681,12 @@ class FileDiff(Gtk.Box, MeldDoc):
 
         cursor_it = buf.get_iter_at_offset(pos)
         line = cursor_it.get_line()
+
+        # If e.g., a search moves the cursor into folded lines, show them
+        for index, fold in enumerate(self._folds):
+            if fold.contains(pane, line):
+                self.expand_fold(index)
+                break
 
         if line != self.cursor.line or force:
             chunk, prev, next_ = self.linediffer.locate_chunk(pane, line)
@@ -1488,6 +1517,14 @@ class FileDiff(Gtk.Box, MeldDoc):
 
     @Gtk.Template.Callback()
     def on_textview_button_press_event(self, textview, event):
+        text_window = textview.get_window(Gtk.TextWindowType.TEXT)
+        if event.button == 1 and event.window == text_window:
+            _x, y = textview.window_to_buffer_coords(
+                Gtk.TextWindowType.TEXT, int(event.x), int(event.y))
+            marker = textview.get_fold_marker_at_y(y)
+            if marker:
+                self.expand_fold(marker.fold_index)
+                return True
         if event.button == 3:
             textview.grab_focus()
             pane = self.textview.index(textview)
@@ -1975,6 +2012,8 @@ class FileDiff(Gtk.Box, MeldDoc):
             to_pane = self.textview.index(gutter.target_view)
             gutter.chunks = list(linediffer.paired_all_single_changes(
                 from_pane, to_pane))
+
+        self.queue_refold()
 
         removed_chunks, added_chunks, modified_chunks = chunk_changes
 
@@ -2772,6 +2811,169 @@ class FileDiff(Gtk.Box, MeldDoc):
         # TODO: Need a more specific colour here; conflict is wrong
         self.textview[src].add_fading_highlight(
             mark0, mark1, 'conflict', 500000)
+
+    def action_fold_unchanged(self, action, value):
+        fold_all = value.get_boolean()
+        if fold_all and self.props.fold_unchanged:
+            # Folding is already on; re-fold anything the user opened
+            self._clear_expanded_folds()
+            self.refold()
+        else:
+            self.props.fold_unchanged = fold_all
+        self._update_fold_action_state()
+
+    def _update_fold_action_state(self):
+        all_folded = (
+            self.props.fold_unchanged and not self._expanded_fold_marks)
+        self.set_action_state(
+            'fold-unchanged', GLib.Variant.new_boolean(all_folded))
+
+    def on_fold_unchanged_changed(self, *args):
+        self._clear_expanded_folds()
+        self._update_fold_action_state()
+        self.queue_refold()
+
+    def _clear_expanded_folds(self):
+        for mark in self._expanded_fold_marks:
+            mark.get_buffer().delete_mark(mark)
+        self._expanded_fold_marks = []
+
+    def queue_refold(self):
+        # Diffs can change on every keypress; fold once things settle.
+        if not self._refold_source_id:
+            self._refold_source_id = GLib.idle_add(self.refold)
+
+    def expand_fold(self, index):
+        """Show the lines hidden by a fold, in every pane"""
+        fold = self._folds[index]
+        reference = 1 if self.num_panes == 3 else 0
+        buf = self.textbuffer[reference]
+        # The mark moves with edits, so the fold stays open until folding
+        # is toggled.
+        mark = buf.create_mark(
+            None, buf.get_iter_at_line(fold.starts[reference]), True)
+        self._expanded_fold_marks.append(mark)
+        self.refold()
+
+    def _calculate_folds(self):
+        reference = 1 if self.num_panes == 3 else 0
+        if self.num_panes == 3:
+            changes = [
+                {0: c0, 2: c2} for c0, c2 in self.linediffer.all_changes()
+            ]
+        else:
+            changes = [
+                {1: c} for c in
+                self.linediffer.paired_all_single_changes(0, 1)
+            ]
+        line_counts = [
+            b.get_line_count() for b in self.textbuffer[:self.num_panes]]
+        folds = calculate_folds(changes, reference, line_counts)
+
+        # Leave out folds that the user has opened
+        expanded_lines = [
+            m.get_buffer().get_iter_at_mark(m).get_line()
+            for m in self._expanded_fold_marks
+        ]
+        open_folds = [
+            f for f in folds
+            if any(f.contains(reference, line) for line in expanded_lines)
+        ]
+        # Forget opened folds that no longer exist
+        for mark, line in zip(list(self._expanded_fold_marks), expanded_lines):
+            if not any(f.contains(reference, line) for f in open_folds):
+                self._expanded_fold_marks.remove(mark)
+                mark.get_buffer().delete_mark(mark)
+
+        return [f for f in folds if f not in open_folds]
+
+    def refold(self):
+        """Hide unchanged lines away from changes, if folding is on"""
+        self._refold_source_id = 0
+
+        if self.props.fold_unchanged and self.linediffer.diffs_valid():
+            folds = self._calculate_folds()
+        else:
+            folds = []
+        self._folds = folds
+
+        for pane in range(self.num_panes):
+            self._apply_folds(pane, folds)
+
+        for chunkmap in self.chunkmap:
+            chunkmap.invalidate()
+        self._update_fold_action_state()
+        return False
+
+    def _apply_folds(self, pane, folds):
+        buf = self.textbuffer[pane]
+        view = self.textview[pane]
+        line_count = buf.get_line_count()
+        marker_height = view.line_height + 10
+
+        hidden_tag = buf.get_tag_table().lookup('fold-hidden')
+        if not hidden_tag:
+            hidden_tag = buf.create_tag('fold-hidden', invisible=True)
+            buf.create_tag('fold-space-above')
+            buf.create_tag('fold-space-below')
+        space_above = buf.get_tag_table().lookup('fold-space-above')
+        space_below = buf.get_tag_table().lookup('fold-space-below')
+        space_above.props.pixels_above_lines = marker_height
+        space_below.props.pixels_below_lines = marker_height
+
+        hidden, above, below, markers = set(), set(), set(), []
+        for index, fold in enumerate(folds):
+            start = fold.starts[pane]
+            end = line_count if fold.at_end else start + fold.length
+            end = min(end, line_count)
+            if start >= end:
+                continue
+            hidden.add((start, end))
+            # Make room for a marker beside the hidden lines
+            if end < line_count:
+                above.add((end, end + 1))
+                line, is_above = end, True
+            else:
+                below.add((start - 1, start))
+                line, is_above = start - 1, False
+            markers.append(FoldMarker(
+                index, line, is_above, end - start, marker_height))
+
+        # Only touch the tags that need to change, to avoid relayouts
+        for tag, wanted in (
+                (hidden_tag, hidden),
+                (space_above, above),
+                (space_below, below)):
+            current = self._get_tagged_line_ranges(buf, tag)
+            for start, end in current - wanted:
+                buf.remove_tag(
+                    tag, buf.get_iter_at_line_or_eof(start),
+                    buf.get_iter_at_line_or_eof(end))
+            for start, end in wanted - current:
+                buf.apply_tag(
+                    tag, buf.get_iter_at_line_or_eof(start),
+                    buf.get_iter_at_line_or_eof(end))
+
+        view.fold_markers = markers
+        view.queue_draw()
+
+    @staticmethod
+    def _get_tagged_line_ranges(buf, tag):
+        """Get the line ranges covered by tag, as (start, end) pairs"""
+        def line_of(it):
+            return buf.get_line_count() if it.is_end() else it.get_line()
+
+        ranges = set()
+        it = buf.get_start_iter()
+        if not it.starts_tag(tag) and not it.forward_to_tag_toggle(tag):
+            return ranges
+        while not it.is_end():
+            start = line_of(it)
+            it.forward_to_tag_toggle(tag)
+            ranges.add((start, line_of(it)))
+            if not it.forward_to_tag_toggle(tag):
+                break
+        return ranges
 
     @with_focused_pane
     def add_sync_point(self, pane, *args):

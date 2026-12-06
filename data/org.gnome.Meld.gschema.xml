@@ -129,6 +129,11 @@
           <summary>Show overview source map</summary>
           <description>If true, file comparisons will have paired source maps for compared files.</description>
       </key>
+      <key name="fold-unchanged" type="b">
+          <default>false</default>
+          <summary>Fold unchanged lines</summary>
+          <description>If true, file comparisons hide unchanged lines away from changes, leaving a few lines of context around each change.</description>
+      </key>
 
       <key name="overview-map-style" enum="org.gnome.meld.overviewmapstyle">
           <default>"chunkmap"</default>

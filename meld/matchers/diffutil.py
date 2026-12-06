@@ -422,6 +422,10 @@ class Differ(GObject.GObject):
             for cs in merge_cache:
                 yield cs[0] or cs[1]
 
+    def diffs_valid(self):
+        """Whether the differences have been calculated"""
+        return self._initialised
+
     def sequences_identical(self):
         # check so that we don't call an uninitialised comparison 'identical'
         return self.diffs == [[], []] and self._initialised

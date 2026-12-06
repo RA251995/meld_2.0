@@ -16,9 +16,20 @@
 
 import logging
 from enum import Enum
+from typing import NamedTuple, Optional
 
-from gi.repository import Gdk, Gio, GLib, GObject, Gtk, GtkSource, Pango
+from gi.repository import (
+    Gdk,
+    Gio,
+    GLib,
+    GObject,
+    Gtk,
+    GtkSource,
+    Pango,
+    PangoCairo,
+)
 
+from meld.conf import ngettext
 from meld.meldbuffer import MeldBuffer
 from meld.settings import bind_settings, get_meld_settings, settings
 from meld.style import colour_lookup_with_fallback, get_common_theme
@@ -96,6 +107,19 @@ class SourceViewHelperMixin:
 
     def get_line_num_for_y(self, y):
         return self.get_line_at_y(y)[0].get_line()
+
+
+class FoldMarker(NamedTuple):
+    #: Index of the fold this marks
+    fold_index: int
+    #: The visible line the marker's space is attached to
+    line: int
+    #: Whether the space is above (or else below) that line
+    above: bool
+    #: Number of hidden lines
+    length: int
+    #: Height of the marker's space, in pixels
+    height: int
 
 
 class MeldSourceView(GtkSource.View, SourceViewHelperMixin):
@@ -201,6 +225,8 @@ class MeldSourceView(GtkSource.View, SourceViewHelperMixin):
         self.anim_source_id = None
         self.animating_chunks = []
         self.syncpoints = []
+        #: Markers for folded unchanged lines, as FoldMarker tuples
+        self.fold_markers = []
         self._show_line_numbers = None
 
         buf = MeldBuffer()
@@ -325,6 +351,62 @@ class MeldSourceView(GtkSource.View, SourceViewHelperMixin):
             GLib.source_remove(self.anim_source_id)
         return GtkSource.View.do_unrealize(self)
 
+    def get_fold_marker_yrange(self, marker: FoldMarker):
+        """Get the buffer y coordinates of a fold marker's space"""
+        it = self.get_buffer().get_iter_at_line(marker.line)
+        y, height = self.get_line_yrange(it)
+        if marker.above:
+            return y, y + marker.height
+        return y + height - marker.height, y + height
+
+    def get_fold_marker_at_y(self, y: int) -> Optional[FoldMarker]:
+        for marker in self.fold_markers:
+            y0, y1 = self.get_fold_marker_yrange(marker)
+            if y0 <= y < y1:
+                return marker
+        return None
+
+    def draw_fold_markers(self, context, clip):
+        if not self.fold_markers:
+            return
+
+        style_context = self.get_style_context()
+        fg = style_context.get_color(style_context.get_state())
+        layout = self.create_pango_layout('')
+        x = clip.x - 0.5
+        width = clip.width + 1
+        clip_end = clip.y + clip.height
+
+        for marker in self.fold_markers:
+            y0, y1 = self.get_fold_marker_yrange(marker)
+            if y1 < clip.y or y0 > clip_end:
+                continue
+
+            # A band with dashed edges, standing in for the hidden lines
+            context.rectangle(x, y0 + 2, width, y1 - y0 - 4)
+            context.set_source_rgba(*self.fill_colors['overscroll'])
+            context.fill()
+
+            context.save()
+            context.set_dash([3.0, 3.0])
+            context.set_source_rgba(fg.red, fg.green, fg.blue, 0.35)
+            for line_y in (y0 + 2.5, y1 - 2.5):
+                context.move_to(x, line_y)
+                context.line_to(x + width, line_y)
+            context.stroke()
+            context.restore()
+
+            layout.set_text(ngettext(
+                '⋯ {count} identical line — click to show',
+                '⋯ {count} identical lines — click to show',
+                marker.length).format(count=marker.length), -1)
+            _text_width, text_height = layout.get_pixel_size()
+            context.move_to(
+                self.get_left_margin() + 4,
+                y0 + (y1 - y0 - text_height) / 2)
+            context.set_source_rgba(fg.red, fg.green, fg.blue, 0.6)
+            PangoCairo.show_layout(context, layout)
+
     def do_draw_layer(self, layer, context):
         if layer != Gtk.TextViewLayer.BELOW_TEXT:
             return GtkSource.View.do_draw_layer(self, layer, context)
@@ -371,6 +453,8 @@ class MeldSourceView(GtkSource.View, SourceViewHelperMixin):
             context.rectangle(x + 1, end_y, width - 1, visible_bottom_margin)
             context.set_source_rgba(*self.fill_colors['overscroll'])
             context.fill()
+
+        self.draw_fold_markers(context, clip)
 
         # Paint current line highlight
         if self.props.highlight_current_line_local and self.is_focus():

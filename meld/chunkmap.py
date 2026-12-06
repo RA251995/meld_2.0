@@ -66,6 +66,11 @@ class ChunkMap(Gtk.DrawingArea):
         self._cached_map = None
         self.queue_draw()
 
+    def invalidate(self):
+        """Redraw the map, e.g., after the mapped view's layout changes"""
+        self._cached_map = None
+        self.queue_draw()
+
     overdraw_padding: int = 2
 
     def __init__(self):
@@ -94,7 +99,7 @@ class ChunkMap(Gtk.DrawingArea):
             Gdk.EventMask.BUTTON_RELEASE_MASK
         )
 
-        self.adjustment.connect('changed', lambda w: self.queue_draw())
+        self.adjustment.connect('changed', lambda w: self.invalidate())
         self.adjustment.connect('value-changed', lambda w: self.queue_draw())
 
         meld_settings = get_meld_settings()
