@@ -19,6 +19,7 @@ class ChunkAction(enum.Enum):
     replace = 'replace'
     copy_down = 'copy_down'
     copy_up = 'copy_up'
+    push_selection = 'push_selection'
 
 
 class FileComparisonMode(enum.Enum):

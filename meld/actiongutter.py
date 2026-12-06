@@ -20,6 +20,7 @@ from gi.repository import Gdk, GdkPixbuf, GObject, Gtk
 
 from meld.conf import _
 from meld.const import ActionMode, ChunkAction
+from meld.selectionpush import get_selected_lines, selection_chunk_edit
 from meld.settings import get_meld_settings
 from meld.style import get_common_theme
 from meld.ui.gtkcompat import get_style
@@ -46,6 +47,10 @@ class ActionIcons:
             cls.icon_cache[icon_name] = icon
 
         return icon
+
+
+#: Stand-in "chunk" for the button that pushes the current selection
+SELECTION_BUTTON = object()
 
 
 class ActionGutter(Gtk.DrawingArea):
@@ -102,6 +107,7 @@ class ActionGutter(Gtk.DrawingArea):
 
     _source_view: Gtk.TextView
     _source_editable_connect_id: int = 0
+    _source_selection_connect_ids: tuple = ()
 
     @GObject.Property(
         type=Gtk.TextView,
@@ -118,8 +124,36 @@ class ActionGutter(Gtk.DrawingArea):
 
         self._source_editable_connect_id = view.connect(
             'notify::editable', lambda *args: self.queue_draw())
+
+        # The selection button follows the source view's selection, and
+        # is only shown while the view has focus.
+        if self._source_selection_connect_ids:
+            old_buf, *ids = self._source_selection_connect_ids
+            for connect_id in ids[:2]:
+                self._source_view.disconnect(connect_id)
+            for connect_id in ids[2:]:
+                old_buf.disconnect(connect_id)
+        buf = view.get_buffer()
+        self._source_selection_connect_ids = (
+            buf,
+            view.connect('focus-in-event', self.on_source_focus_changed),
+            view.connect('focus-out-event', self.on_source_focus_changed),
+            buf.connect('mark-set', self.on_source_mark_set),
+            buf.connect(
+                'notify::has-selection', lambda *args: self.queue_draw()),
+        )
+
         self._source_view = view
         self.queue_draw()
+
+    def on_source_focus_changed(self, view, event):
+        self.queue_draw()
+        return False
+
+    def on_source_mark_set(self, buf, it, mark):
+        if mark in (buf.get_insert(), buf.get_selection_bound()):
+            if buf.get_has_selection():
+                self.queue_draw()
 
     _target_view: Gtk.TextView
     _target_editable_connect_id: int = 0
@@ -247,6 +281,10 @@ class ActionGutter(Gtk.DrawingArea):
 
     def activate(self, chunk):
 
+        if chunk is SELECTION_BUTTON:
+            self._action_on_chunk(ChunkAction.push_selection, None)
+            return
+
         action = self._classify_change_actions(chunk)
 
         # FIXME: When fully transitioned to GAction, we should see
@@ -317,6 +355,16 @@ class ActionGutter(Gtk.DrawingArea):
         button_x = 1
         button_width = width - 2
 
+        # If there's a selection to push, it gets a single button, in
+        # place of the buttons of the chunks it touches.
+        selection = self._get_pushable_selection()
+        selection_chunks = []
+        if selection:
+            selection_chunks = [
+                c for c in self.chunks
+                if selection_chunk_edit(c, selection) is not None
+            ]
+
         for chunk in self.get_chunk_range(view_y_start, view_y_start + height):
 
             change_type, start_line, end_line, *_unused = chunk
@@ -340,46 +388,98 @@ class ActionGutter(Gtk.DrawingArea):
             context.stroke()
 
             # Button rendering and tracking
+            if chunk in selection_chunks:
+                continue
             action = self._classify_change_actions(chunk)
             if action is None:
                 continue
 
-            it = buf.get_iter_at_line(start_line)
-            button_y, button_height = view.get_line_yrange(it)
-            button_y += 1
-            button_height -= 2
+            self._draw_button(
+                context, buf.get_iter_at_line(start_line), button_x,
+                button_width, gutter_y_translate, chunk, action)
 
-            button_style_context = get_style(None, 'button.flat.image-button')
-            if chunk == self.pointer_chunk:
-                button_style_context.set_state(Gtk.StateFlags.PRELIGHT)
-
-            Gtk.render_background(
-                button_style_context, context, button_x, button_y,
-                button_width, button_height)
-            Gtk.render_frame(
-                button_style_context, context, button_x, button_y,
-                button_width, button_height)
-
-            # TODO: Ideally we'd do this in a pre-render step of some
-            # kind, but I'm having trouble figuring out what that would
-            # look like.
-            self.buttons.append(
-                (
-                    button_x,
-                    button_y + gutter_y_translate,
-                    button_x + button_width,
-                    button_y + gutter_y_translate + button_height,
-                    chunk,
-                )
-            )
-
-            pixbuf = self.action_map.get(action)
-            icon_x = button_x + (button_width - pixbuf.props.width) // 2
-            icon_y = button_y + (button_height - pixbuf.props.height) // 2
-            Gtk.render_icon(
-                button_style_context, context, pixbuf, icon_x, icon_y)
+        if selection_chunks:
+            self._draw_selection(
+                context, selection, button_x, button_width, width,
+                gutter_y_translate)
 
         context.restore()
+
+    def _draw_button(
+            self, context, it, button_x, button_width, gutter_y_translate,
+            chunk, action):
+        view = self.source_view
+        button_y, button_height = view.get_line_yrange(it)
+        button_y += 1
+        button_height -= 2
+
+        button_style_context = get_style(None, 'button.flat.image-button')
+        if chunk == self.pointer_chunk:
+            button_style_context.set_state(Gtk.StateFlags.PRELIGHT)
+
+        Gtk.render_background(
+            button_style_context, context, button_x, button_y,
+            button_width, button_height)
+        Gtk.render_frame(
+            button_style_context, context, button_x, button_y,
+            button_width, button_height)
+
+        # TODO: Ideally we'd do this in a pre-render step of some
+        # kind, but I'm having trouble figuring out what that would
+        # look like.
+        self.buttons.append(
+            (
+                button_x,
+                button_y + gutter_y_translate,
+                button_x + button_width,
+                button_y + gutter_y_translate + button_height,
+                chunk,
+            )
+        )
+
+        pixbuf = self.action_map.get(action)
+        icon_x = button_x + (button_width - pixbuf.props.width) // 2
+        icon_y = button_y + (button_height - pixbuf.props.height) // 2
+        Gtk.render_icon(
+            button_style_context, context, pixbuf, icon_x, icon_y)
+
+    def _draw_selection(
+            self, context, selection, button_x, button_width, width,
+            gutter_y_translate):
+        view = self.source_view
+        buf = view.get_buffer()
+
+        # Mark the lines that will be pushed with a band in the
+        # selection colour, so it's clear what the button acts on.
+        top = view.get_y_for_line_num(selection.start)
+        last_it = buf.get_iter_at_line(max(selection.start, selection.end - 1))
+        last_y, last_height = view.get_line_yrange(last_it)
+        found, colour = view.get_style_context().lookup_color(
+            'theme_selected_bg_color')
+        if not found:
+            colour = self.fill_colors['current-chunk-highlight']
+        context.set_source_rgba(colour.red, colour.green, colour.blue, 0.35)
+        context.rectangle(0, top, width, last_y + last_height - top)
+        context.fill()
+
+        self._draw_button(
+            context, buf.get_iter_at_line(selection.start), button_x,
+            button_width, gutter_y_translate, SELECTION_BUTTON,
+            ActionMode.Replace)
+
+    def _get_pushable_selection(self):
+        """Get the source view's selection, if it can be pushed
+
+        A selection is only offered for pushing while its view has focus,
+        since an unfocused view can hold a stale selection, and only in
+        the normal (replace) action mode.
+        """
+        view = self.source_view
+        if not view.is_focus() or not self.target_view.get_editable():
+            return None
+        if self.action_mode != ActionMode.Replace:
+            return None
+        return get_selected_lines(view.get_buffer())
 
     def _classify_change_actions(self, change) -> Optional[ActionMode]:
         """Classify possible actions for the given change

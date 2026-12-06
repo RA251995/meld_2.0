@@ -51,6 +51,7 @@ from meld.menuhelpers import replace_menu_section
 from meld.misc import user_critical, with_focused_pane
 from meld.patchdialog import PatchDialog
 from meld.recent import RecentType
+from meld.selectionpush import get_selected_lines, selection_chunk_edit
 from meld.settings import bind_settings, get_meld_settings
 from meld.sourceview import (
     LanguageManager,
@@ -421,6 +422,7 @@ class FileDiff(Gtk.Box, MeldDoc):
             buf.undo_sequence = self.undosequence
             buf.connect(
                 'notify::has-selection', self.update_text_actions_sensitivity)
+            buf.connect('notify::has-selection', self.on_current_diff_changed)
             buf.data.file_changed_signal.connect(self.notify_file_changed)
         self.update_text_actions_sensitivity()
 
@@ -755,6 +757,20 @@ class FileDiff(Gtk.Box, MeldDoc):
                 push_left = pane0_editable
                 push_right = pane1_editable
 
+        # Pushing a selection works even if the cursor isn't in a chunk
+        if pane != -1 and self._get_selected_lines(pane):
+            if self.num_panes == 2:
+                push_left = push_left or (
+                    pane == 1 and self.textview[0].get_editable())
+                push_right = push_right or (
+                    pane == 0 and self.textview[1].get_editable())
+            else:
+                push_left = push_left or (
+                    pane > 0 and self.textview[pane - 1].get_editable())
+                push_right = push_right or (
+                    pane < self.num_panes - 1 and
+                    self.textview[pane + 1].get_editable())
+
         self.set_action_enabled('file-push-left', push_left)
         self.set_action_enabled('file-push-right', push_right)
         self.set_action_enabled('file-pull-left', pull_left)
@@ -912,8 +928,11 @@ class FileDiff(Gtk.Box, MeldDoc):
         from_pane = self.textview.index(from_view)
         to_pane = self.textview.index(to_view)
 
-        if chunk_action == ChunkAction.replace:
-            self.replace_chunk(from_pane, to_pane, chunk)
+        if chunk_action == ChunkAction.push_selection:
+            self.push_selection(from_pane, to_pane)
+        elif chunk_action == ChunkAction.replace:
+            if not self.push_selection(from_pane, to_pane, [chunk]):
+                self.replace_chunk(from_pane, to_pane, chunk)
         elif chunk_action == ChunkAction.delete:
             self.delete_chunk(from_pane, chunk)
         elif chunk_action == ChunkAction.copy_up:
@@ -926,14 +945,16 @@ class FileDiff(Gtk.Box, MeldDoc):
             src, dst = 1, 0
         else:
             src, dst = self.get_action_panes(PANE_LEFT)
-        self.replace_chunk(src, dst, self.get_action_chunk(src, dst))
+        if self.push_selection(src, dst) is None:
+            self.replace_chunk(src, dst, self.get_action_chunk(src, dst))
 
     def action_push_change_right(self, *args):
         if self.num_panes == 2:
             src, dst = 0, 1
         else:
             src, dst = self.get_action_panes(PANE_RIGHT)
-        self.replace_chunk(src, dst, self.get_action_chunk(src, dst))
+        if self.push_selection(src, dst) is None:
+            self.replace_chunk(src, dst, self.get_action_chunk(src, dst))
 
     def action_pull_change_left(self, *args):
         src, dst = self.get_action_panes(PANE_LEFT, reverse=True)
@@ -2650,6 +2671,93 @@ class FileDiff(Gtk.Box, MeldDoc):
             # diffs
             colour = 'insert'
         self.textview[dst].add_fading_highlight(mark0, mark1, colour, 500000)
+
+    def _get_selected_lines(self, pane):
+        """Get the lines selected in pane, for pushing a selection
+
+        Returns None if there's no selection, or if pane isn't the pane the
+        user is working in; other panes may still hold a stale selection.
+        """
+        if pane != self.cursor.pane:
+            return None
+        return get_selected_lines(self.textbuffer[pane])
+
+    def push_selection(self, src, dst, chunks=None):
+        """Push only the selected lines of src to dst
+
+        If chunks is given, only those chunks are acted on; otherwise
+        every chunk between src and dst that the selection touches is.
+
+        Returns None if src has no selection, so that the caller can act
+        on the current chunk instead. Otherwise, returns the number of
+        changes applied, which may be zero if the selection doesn't touch
+        any of the chunks.
+        """
+        selection = self._get_selected_lines(src)
+        if selection is None:
+            return None
+        if chunks is None:
+            chunks = self.linediffer.paired_all_single_changes(src, dst)
+
+        edits = [
+            edit for edit in (
+                selection_chunk_edit(c, selection) for c in chunks)
+            if edit is not None
+        ]
+        if not edits:
+            return 0
+
+        b0, b1 = self.textbuffer[src], self.textbuffer[dst]
+        # Read all the source text before changing anything
+        edits = [
+            (b0.get_text(
+                b0.get_iter_at_line_or_eof(src_start),
+                b0.get_iter_at_line_or_eof(src_end), False),
+             dst_start, dst_end)
+            for src_start, src_end, dst_start, dst_end in edits
+        ]
+
+        highlights = []
+        b1.begin_user_action()
+        # Apply bottom-up, so earlier destination line numbers stay valid
+        for text, dst_start, dst_end in sorted(
+                edits, key=lambda e: e[1], reverse=True):
+            dst_line_count = b1.get_line_count()
+            at_dst_end = dst_end >= dst_line_count
+            line_break = text[-1:] in ('\n', '\r')
+            if text and not line_break and not at_dst_end:
+                # The source text was the last line of its buffer, and so
+                # has no linebreak.
+                # TODO: As in copy_chunk(), there's no way to be certain
+                # what kind of linebreak to use here.
+                text += "\n"
+            elif line_break and at_dst_end:
+                # Don't add a trailing linebreak to the destination file
+                end_it = b1.get_end_iter()
+                if not end_it.starts_line():
+                    for ending in ('\r\n', '\n', '\r'):
+                        if text.endswith(ending):
+                            text = text[:-len(ending)]
+                            break
+
+            start_it = b1.get_iter_at_line_or_eof(dst_start)
+            if dst_start == dst_end and dst_start >= dst_line_count:
+                # Inserting after the last line; insert_at_line() supplies
+                # the linebreak.
+                pass
+            else:
+                b1.delete(start_it, b1.get_iter_at_line_or_eof(dst_end))
+            mark0 = b1.create_mark(
+                None, b1.get_iter_at_line_or_eof(dst_start), True)
+            new_end = b1.insert_at_line(dst_start, text)
+            mark1 = b1.create_mark(None, new_end, False)
+            highlights.append((mark0, mark1, 'insert' if text else 'conflict'))
+        b1.end_user_action()
+
+        for mark0, mark1, colour in highlights:
+            self.textview[dst].add_fading_highlight(
+                mark0, mark1, colour, 500000)
+        return len(edits)
 
     def delete_chunk(self, src, chunk):
         b0 = self.textbuffer[src]
