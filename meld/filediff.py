@@ -47,7 +47,12 @@ from meld.meldbuffer import (
     BufferLines,
     MeldBufferState,
 )
-from meld.melddoc import ComparisonState, MeldDoc
+from meld.melddoc import (
+    ComparisonState,
+    MeldDoc,
+    enable_uri_drops,
+    is_directory,
+)
 from meld.menuhelpers import replace_menu_section
 from meld.misc import user_critical, with_focused_pane
 from meld.patchdialog import PatchDialog
@@ -455,8 +460,11 @@ class FileDiff(Gtk.Box, MeldDoc):
             t.connect(
                 "drag_data_received", self.on_textview_drag_data_received)
 
-        for label in self.filelabel:
-            label.connect(
+        # Files can also be dropped anywhere on a pane's header bar
+        for toolbar in self.file_toolbar:
+            enable_uri_drops(toolbar)
+        for widget in self.filelabel + self.file_toolbar:
+            widget.connect(
                 "drag_data_received", self.on_textview_drag_data_received
             )
 
@@ -1197,24 +1205,45 @@ class FileDiff(Gtk.Box, MeldDoc):
     def on_textview_drag_data_received(
             self, widget, context, x, y, selection_data, info, time):
         uris = selection_data.get_uris()
-        if uris:
-            gfiles = [Gio.File.new_for_uri(uri) for uri in uris]
+        if not uris:
+            return
 
-            if len(gfiles) == self.num_panes:
-                if self.check_unsaved_changes():
-                    self.set_files(gfiles)
-            elif len(gfiles) == 1:
-                if widget in self.textview:
-                    pane = self.textview.index(widget)
-                elif widget in self.filelabel:
-                    pane = self.filelabel.index(widget)
-                else:
-                    log.error("Unrecognised drag destination")
-                    return True
-                buffer = self.textbuffer[pane]
-                if self.check_unsaved_changes([buffer]):
-                    self.set_file(pane, gfiles[0])
+        gfiles = [Gio.File.new_for_uri(uri) for uri in uris]
+        for widgets in (self.textview, self.filelabel, self.file_toolbar):
+            if widget in widgets:
+                pane = widgets.index(widget)
+                break
+        else:
+            log.error("Unrecognised drag destination")
             return True
+
+        if any(is_directory(gfile) for gfile in gfiles):
+            self.msgarea_mgr[pane].add_dismissable_msg(
+                'dialog-warning-symbolic',
+                _("Folders can't be opened in a file comparison"),
+                _("Drop a file here to compare it instead."),
+            )
+            return True
+
+        if len(gfiles) == self.num_panes:
+            buffers = self.textbuffer[:self.num_panes]
+        elif len(gfiles) == 1:
+            buffers = [self.textbuffer[pane]]
+        else:
+            return True
+
+        if not self.check_unsaved_changes(buffers):
+            return True
+
+        # Keep the comparison being replaced in the recent comparisons, so
+        # that it can be reopened, and record the new one too.
+        self.remember_comparison()
+        if len(gfiles) == self.num_panes:
+            self.set_files(gfiles)
+        else:
+            self.set_file(pane, gfiles[0])
+        self.remember_comparison()
+        return True
 
     @Gtk.Template.Callback()
     def on_textview_focus_in_event(self, view, event):

@@ -38,7 +38,7 @@ from meld.conf import _
 from meld.const import FILE_FILTER_ACTION_FORMAT, MISSING_TIMESTAMP
 from meld.externalhelpers import open_files_external
 from meld.iohelpers import find_shared_parent_path, trash_or_confirm
-from meld.melddoc import MeldDoc
+from meld.melddoc import MeldDoc, enable_uri_drops, is_directory
 from meld.misc import all_same, apply_text_filters, with_focused_pane
 from meld.recent import RecentType
 from meld.settings import bind_settings, get_meld_settings, settings
@@ -633,6 +633,14 @@ class DirDiff(Gtk.Box, tree.TreeviewCommon, MeldDoc):
 
         self.ensure_style()
 
+        # Folders can be dropped on a pane's header bar to compare them
+        # there. The folder label is already a drop target.
+        for actionbar in self.pane_actionbar:
+            enable_uri_drops(actionbar)
+        for widget in self.pane_actionbar + self.folder_label:
+            widget.connect(
+                'drag-data-received', self.on_pane_header_drag_data_received)
+
         self.custom_labels = []
         self.set_num_panes(num_panes)
 
@@ -885,6 +893,42 @@ class DirDiff(Gtk.Box, tree.TreeviewCommon, MeldDoc):
         while it and self.model.get_path(it) != root:
             self._update_item_state(it)
             it = self.model.iter_parent(it)
+
+    def on_pane_header_drag_data_received(
+            self, widget, context, x, y, selection_data, info, time):
+        uris = selection_data.get_uris()
+        if not uris:
+            return
+
+        gfiles = [Gio.File.new_for_uri(uri) for uri in uris]
+        if widget in self.pane_actionbar:
+            pane = self.pane_actionbar.index(widget)
+        else:
+            pane = self.folder_label.index(widget)
+
+        if not all(is_directory(gfile) for gfile in gfiles):
+            self.msgarea_mgr[pane].add_dismissable_msg(
+                'dialog-warning-symbolic',
+                _("Files can't be opened in a folder comparison"),
+                _("Drop a folder here to compare it instead."),
+            )
+            return True
+
+        if len(gfiles) == self.num_panes:
+            folders = gfiles
+        elif len(gfiles) == 1:
+            folders = list(self.folders[:self.num_panes])
+            folders[pane] = gfiles[0]
+        else:
+            return True
+
+        # Keep the comparison being replaced in the recent comparisons, so
+        # that it can be reopened, and record the new one too.
+        self.remember_comparison()
+        self.folders = folders
+        self.set_locations()
+        self.remember_comparison()
+        return True
 
     @Gtk.Template.Callback()
     def on_file_selected(

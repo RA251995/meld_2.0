@@ -18,13 +18,29 @@ import enum
 import logging
 from typing import Sequence
 
-from gi.repository import Gio, GObject, Gtk
+from gi.repository import Gdk, Gio, GObject, Gtk
 
 from meld.conf import _
 from meld.recent import RecentType
 from meld.task import FifoScheduler
 
 log = logging.getLogger(__name__)
+
+
+def is_directory(gfile: Gio.File) -> bool:
+    file_type = gfile.query_file_type(Gio.FileQueryInfoFlags.NONE, None)
+    return file_type == Gio.FileType.DIRECTORY
+
+
+def enable_uri_drops(widget: Gtk.Widget) -> None:
+    """Let files and folders be dropped on widget"""
+    widget.drag_dest_set(
+        Gtk.DestDefaults.MOTION | Gtk.DestDefaults.HIGHLIGHT |
+        Gtk.DestDefaults.DROP,
+        None,
+        Gdk.DragAction.COPY,
+    )
+    widget.drag_dest_add_uri_targets()
 
 
 class ComparisonState(enum.IntEnum):
@@ -89,6 +105,12 @@ class MeldDoc(LabeledObjectMixin, GObject.GObject):
             return
         self.tab_state_changed.emit(self._state, value)
         self._state = value
+
+    def remember_comparison(self) -> None:
+        """Add the current comparison to the recent comparisons"""
+        # Imported here, since creating the recent list touches the disk
+        from meld.recent import recent_comparisons
+        recent_comparisons.add(self)
 
     def get_comparison(self) -> RecentType:
         """Get the comparison type and URI(s) being compared"""
